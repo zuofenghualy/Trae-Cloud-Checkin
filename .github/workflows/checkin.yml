@@ -70,6 +70,7 @@ jobs:
           TRAE_ACCOUNTS_9: ${{ secrets.TRAE_ACCOUNTS_9 }}
           STATE_KEY: ${{ secrets.STATE_KEY }}
           NOTIFY_WEBHOOK: ${{ secrets.NOTIFY_WEBHOOK }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
           BARK_URL: ${{ secrets.BARK_URL }}
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
         run: |

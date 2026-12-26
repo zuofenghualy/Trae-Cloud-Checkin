@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -207,38 +208,105 @@ def write_outputs(results: list[dict], started: float, note: str) -> dict:
     return summary
 
 
+def _is_feishu_webhook(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host.endswith("feishu.cn") or host.endswith("larksuite.com")
+
+
+def _describe_error(exc: Exception) -> str:
+    """只输出状态码与服务端错误描述，绝不带出 webhook 地址（含机器人密钥）。"""
+    if isinstance(exc, urllib.error.HTTPError):
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:160]
+        except Exception:
+            pass
+        return "HTTP %s %s" % (exc.code, detail or exc.reason)
+    return "%s: %s" % (type(exc).__name__, str(exc)[:160])
+
+
+def _read_json(resp) -> dict:
+    raw = resp.read().decode("utf-8", "replace")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise RuntimeError("响应不是 JSON：%s" % raw[:120])
+    if not isinstance(data, dict):
+        raise RuntimeError("响应格式异常：%s" % raw[:120])
+    return data
+
+
 def notify(summary: dict) -> None:
-    """可选通知：企业微信机器人 / Bark / PushPlus。任一失败都不影响签到结果。"""
+    """可选通知：企业微信 / 飞书 / Bark / PushPlus。逐通道独立发送，任一失败都不影响签到结果。"""
     counts = summary["counts"]
     parts = ["%s %d" % (LABELS[k], v) for k, v in counts.items() if v]
     title = "Trae 签到完成" if summary["success"] else "Trae 签到有异常"
     body = " / ".join(parts) or "无账号"
     for r in summary["results"]:
         body += "\n%s: %s %s" % (r["name"], r["label"], r["message"][:60])
+    text = title + "\n" + body
     headers = {"Content-Type": "application/json"}
 
-    def post(url: str, payload: dict) -> None:
+    def post_json(url: str, payload: dict) -> dict:
         req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                                      headers=headers, method="POST")
-        urllib.request.urlopen(req, timeout=10).close()
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return _read_json(resp)
 
+    def send_wecom(url: str) -> None:
+        data = post_json(url, {"msgtype": "text", "text": {"content": text}})
+        if data.get("errcode") != 0:
+            raise RuntimeError("errcode=%s %s" % (data.get("errcode"), data.get("errmsg", "")))
+        log("通知已发送（企业微信）")
+
+    def send_feishu(url: str) -> None:
+        data = post_json(url, {"msg_type": "text", "content": {"text": text}})
+        code = data.get("code", data.get("StatusCode"))
+        if code != 0:
+            raise RuntimeError("code=%s %s" % (code, data.get("msg") or data.get("StatusMessage") or ""))
+        log("通知已发送（飞书）")
+
+    def send_bark(url: str) -> None:
+        target = "%s/%s/%s" % (url.rstrip("/"), urllib.parse.quote(title), urllib.parse.quote(body))
+        with urllib.request.urlopen(urllib.request.Request(target, method="GET"), timeout=10) as resp:
+            data = _read_json(resp)
+        if "code" in data and data["code"] != 200:
+            raise RuntimeError("code=%s %s" % (data.get("code"), data.get("message", "")))
+        log("通知已发送（Bark）")
+
+    def send_pushplus(token: str) -> None:
+        data = post_json("https://www.pushplus.plus/send",
+                         {"token": token, "title": title,
+                          "content": body.replace("\n", "<br>"), "template": "html"})
+        if data.get("code") != 200:
+            raise RuntimeError("code=%s %s" % (data.get("code"), data.get("msg", "")))
+        log("通知已发送（PushPlus）")
+
+    feishu = os.environ.get("FEISHU_WEBHOOK", "").strip()
     webhook = os.environ.get("NOTIFY_WEBHOOK", "").strip()
     bark = os.environ.get("BARK_URL", "").strip()
     pushplus = os.environ.get("PUSHPLUS_TOKEN", "").strip()
-    try:
-        if webhook:
-            post(webhook, {"msgtype": "text", "text": {"content": title + "\n" + body}})
-            log("通知已发送（企业微信 / webhook）")
-        if bark:
-            url = "%s/%s/%s" % (bark.rstrip("/"), urllib.parse.quote(title), urllib.parse.quote(body))
-            urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=10).close()
-            log("通知已发送（Bark）")
-        if pushplus:
-            post("https://www.pushplus.plus/send",
-                 {"token": pushplus, "title": title, "content": body.replace("\n", "<br>"), "template": "html"})
-            log("通知已发送（PushPlus）")
-    except Exception as exc:
-        log("通知发送失败（不影响签到）：%s" % type(exc).__name__)
+
+    tasks = []
+    seen = set()
+    for url in (feishu, webhook):
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        if _is_feishu_webhook(url):
+            tasks.append(("飞书", lambda u=url: send_feishu(u)))
+        else:
+            tasks.append(("企业微信", lambda u=url: send_wecom(u)))
+    if bark:
+        tasks.append(("Bark", lambda: send_bark(bark)))
+    if pushplus:
+        tasks.append(("PushPlus", lambda: send_pushplus(pushplus)))
+
+    for name, send in tasks:
+        try:
+            send()
+        except Exception as exc:
+            log("通知发送失败（%s，不影响签到）：%s" % (name, _describe_error(exc)))
 
 
 def main() -> int:

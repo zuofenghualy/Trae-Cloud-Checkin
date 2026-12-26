@@ -370,6 +370,117 @@ class TestCheckinBranches(unittest.TestCase):
             claim_mock.assert_not_called()
 
 
+class TestNotify(unittest.TestCase):
+    """通知通道：飞书 / 企业微信报文区分、响应体校验、单通道失败不影响其他通道。"""
+
+    class _Resp:
+        def __init__(self, body):
+            self.body = body.encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return self.body
+
+    def _summary(self, success=True):
+        return {
+            "success": success,
+            "counts": {"OK": 1 if success else 0, "FAILED": 0 if success else 1},
+            "results": [{"name": "a", "label": "签到成功" if success else "失败",
+                         "message": "积分已到账" if success else "boom"}],
+        }
+
+    def _run_notify(self, env, responder):
+        calls = []
+        logs = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(req)
+            result = responder(req)
+            if isinstance(result, BaseException):
+                raise result
+            return result
+
+        with patch.dict(os.environ, env, clear=True), \
+             patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+             patch.object(checkin, "log", side_effect=logs.append):
+            checkin.notify(self._summary())
+        return calls, logs
+
+    def test_feishu_payload_and_success_log(self):
+        url = "https://open.feishu.cn/open-apis/bot/v2/hook/test"
+        calls, logs = self._run_notify(
+            {"FEISHU_WEBHOOK": url},
+            lambda req: self._Resp('{"code":0,"msg":"success"}'))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].full_url, url)
+        payload = json.loads(calls[0].data.decode("utf-8"))
+        self.assertEqual(payload["msg_type"], "text")
+        self.assertIn("Trae 签到完成", payload["content"]["text"])
+        self.assertNotIn("msgtype", payload)
+        self.assertTrue(any("飞书" in line and "已发送" in line for line in logs))
+
+    def test_notify_webhook_auto_detects_feishu(self):
+        url = "https://open.feishu.cn/open-apis/bot/v2/hook/test"
+        calls, _ = self._run_notify(
+            {"NOTIFY_WEBHOOK": url},
+            lambda req: self._Resp('{"code":0,"msg":"success"}'))
+        payload = json.loads(calls[0].data.decode("utf-8"))
+        self.assertEqual(payload["msg_type"], "text")
+        self.assertIn("content", payload)
+
+    def test_wecom_payload_kept(self):
+        url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test"
+        calls, logs = self._run_notify(
+            {"NOTIFY_WEBHOOK": url},
+            lambda req: self._Resp('{"errcode":0,"errmsg":"ok"}'))
+        payload = json.loads(calls[0].data.decode("utf-8"))
+        self.assertEqual(payload["msgtype"], "text")
+        self.assertIn("content", payload["text"])
+        self.assertTrue(any("企业微信" in line and "已发送" in line for line in logs))
+
+    def test_feishu_error_body_not_reported_as_sent(self):
+        url = "https://open.feishu.cn/open-apis/bot/v2/hook/test"
+        calls, logs = self._run_notify(
+            {"FEISHU_WEBHOOK": url},
+            lambda req: self._Resp('{"code":19001,"msg":"param invalid"}'))
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(any("已发送" in line for line in logs))
+        self.assertTrue(any("通知发送失败（飞书" in line and "19001" in line for line in logs))
+
+    def test_wecom_error_body_not_reported_as_sent(self):
+        url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test"
+        _, logs = self._run_notify(
+            {"NOTIFY_WEBHOOK": url},
+            lambda req: self._Resp('{"errcode":93000,"errmsg":"invalid webhook"}'))
+        self.assertFalse(any("已发送" in line for line in logs))
+        self.assertTrue(any("通知发送失败（企业微信" in line and "93000" in line for line in logs))
+
+    def test_one_channel_failure_does_not_block_others(self):
+        feishu = "https://open.feishu.cn/open-apis/bot/v2/hook/test"
+        bark = "https://api.day.app/key"
+        calls, logs = self._run_notify(
+            {"FEISHU_WEBHOOK": feishu, "BARK_URL": bark},
+            lambda req: urllib.error.HTTPError(req.full_url, 400, "Bad Request", {},
+                                               io.BytesIO(b'{"code":19001,"msg":"param invalid"}'))
+            if "feishu" in req.full_url else self._Resp('{"code":200,"message":"success"}'))
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(any("Bark" in line and "已发送" in line for line in logs))
+        self.assertTrue(any("通知发送失败（飞书" in line and "HTTP 400" in line for line in logs))
+        self.assertFalse(any(feishu in line for line in logs))  # 日志不能泄露 webhook 地址
+
+    def test_same_url_not_sent_twice(self):
+        url = "https://open.feishu.cn/open-apis/bot/v2/hook/test"
+        calls, _ = self._run_notify(
+            {"FEISHU_WEBHOOK": url, "NOTIFY_WEBHOOK": url},
+            lambda req: self._Resp('{"code":0,"msg":"success"}'))
+        self.assertEqual(len(calls), 1)
+
+
 class TestEndToEnd(unittest.TestCase):
     """mock 掉网络，跑完整 main()：结果汇总 + 状态写回 + 不泄漏 token。"""
 

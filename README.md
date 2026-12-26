@@ -48,7 +48,8 @@ python tools/login.py --device-id 1234567890123
 | `TRAE_ACCOUNTS` | 至少一个 | 第一个账号，内容为上一步导出的整行 JSON 数组 |
 | `TRAE_ACCOUNTS_2` … `_9` | 否 | 每多一个账号就新建一个编号 Secret，内容同样是导出的整行 JSON |
 | `STATE_KEY` | 是 | 任意随机长字符串，用于加密轮换状态；生成后**不要再改** |
-| `NOTIFY_WEBHOOK` | 否 | 企业微信机器人 webhook 完整地址 |
+| `NOTIFY_WEBHOOK` | 否 | 企业微信机器人 webhook 完整地址；填飞书机器人地址也会自动按飞书报文发送 |
+| `FEISHU_WEBHOOK` | 否 | 飞书自定义机器人 webhook 完整地址，例如 `https://open.feishu.cn/open-apis/bot/v2/hook/xxx` |
 | `BARK_URL` | 否 | Bark 推送地址，例如 `https://api.day.app/你的Key` |
 | `PUSHPLUS_TOKEN` | 否 | PushPlus token |
 
