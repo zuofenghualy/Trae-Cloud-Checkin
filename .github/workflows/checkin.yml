@@ -2,10 +2,11 @@ name: Trae 每日签到
 
 on:
   schedule:
-    # GitHub Actions cron 用 UTC。北京 12:23，一天只触发一次。
+    # GitHub Actions cron 用 UTC。北京 08:17，一天只触发一次。
+    # 08:17 已过北京与 UTC 两个日界，留出余量抵消 GitHub schedule 延迟。
     # 容错放在程序内部：网络错误 / 429 / 5xx 自带 3 次退避重试，
     # 9074 等设备限流刻意不重试（连发会延长惩罚窗口），次日自动重来。
-    - cron: '23 4 * * *'
+    - cron: '17 0 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
